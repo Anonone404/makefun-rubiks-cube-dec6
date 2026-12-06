@@ -19,12 +19,13 @@
 //     the shortest total found. The house baseline stops at the first
 //     solution of its minimal phase-1 depth, which is usually a few moves
 //     longer than the shortest total, and that gap is what this entry takes.
-//     The depth-13 pass is a capped partial exploration (4M nodes per cube):
+//     The depth-13 pass is a capped partial exploration (3M nodes per cube):
 //     it finds most of the one-move improvements a full depth-13 tree would,
-//     at a bounded cost. A depth-14 pass (3M nodes per cube, only while the
-//     answer is still 19+ moves) finds the improvements whose phase-1 depth
-//     is 14 — on the practice set it shortens two cubes the depth-13 pass
-//     could not reach. The whole run stays well inside the 60 s wall.
+//     at a bounded cost. There is no depth-14 pass: measured over the Dec
+//     practice set and three fresh sets (40 cubes) it gained nothing, while
+//     burning 15M nodes a set — those nodes now fund the depth-13
+//     stages, which the 75M global cap used to truncate on the last cubes.
+//     The whole run stays well inside the 60 s wall.
 //   - the phase-1 heuristic is the max of three pattern databases: (slice,
 //     twist), (slice, flip) and (twist, flip). The joint twist/flip table
 //     is the strong one: fixing twist and flip together often takes more
@@ -40,11 +41,13 @@
 //     the axis its depth-12 result favours (depth-12 trees complete, so the
 //     depth-12 result ranks the axes better than the depth-11 result does;
 //     the first-solution length was measured to pick the wrong axis) and
-//     only that axis gets the depth-13/14 passes. The two extra depth-12
-//     runs cost ~15M nodes a set, funded by tighter depth-13 (3M) and
-//     depth-14 (2.5M) caps, which keep every measured improvement on the
-//     practice set. Solutions map back through the inverse face map and
-//     are replayed on the original cube before they are written.
+//     only that axis gets the depth-13 pass — and so does every axis
+//     tied with it at depth 12, because a tie means the axis choice is a
+//     guess: on the practice set the tied axes' depth-13 runs win two moves
+//     on one cube. The two extra depth-12 runs cost ~15M nodes a set,
+//     funded by the removed depth-14 pass (see above). Solutions map back
+//     through the inverse face map and are replayed on the original cube
+//     before they are written.
 //   - determinism: node-count budgets only, no clock, no randomness, no
 //     environment reads beyond the input/output directories the starter uses.
 //   - every solution is replayed on its cube before it is written; a cube
@@ -639,7 +642,6 @@ const FIRST_NODES = 1500000; // first-solution pass, per cube
 const IMPROVE_A_NODES = 2000000; // depth-11 improving tree, per cube
 const IMPROVE_B_NODES = 3000000; // depth-12 improving tree, per cube
 const IMPROVE_C_NODES = 3000000; // depth-13 improving tree, per cube (capped partial exploration; the two depth-13 improvements on the practice set sit at 0.48M and 2.97M nodes, so 3M keeps both and funds the three-axis depth-12 probe)
-const IMPROVE_D_NODES = 2500000; // depth-14 improving tree, per cube (capped partial exploration; the depth-14 improvement on the practice set sits at 2.30M nodes, so 2.5M keeps it)
 const LAST_NODES = 3000000; // last-resort pass, per cube
 // Safety valve for the 60-second wall: the whole run's node budget. The
 // practice set uses ~125M nodes; the cap only binds on a much harder set, and
@@ -872,23 +874,6 @@ function firstPass(start) {
   return best ? bestLen : 0;
 }
 
-// Passes 2c-2d on a cube whose depth-12 pass already ran on the chosen axis:
-// depth-13 while the answer is still long, depth-14 while the answer is
-// still 19+ moves AND depth-13 did not shorten it, then the last resort (a
-// longer first solution rather than no answer).
-function improveLater2(start) {
-  const beforeC = best ? bestLen : 0;
-  if (!best || bestLen >= 16) improveStage(start, 13, IMPROVE_C_NODES);
-  if ((!best || bestLen >= 19) && bestLen === beforeC) improveStage(start, 14, IMPROVE_D_NODES);
-  if (!best) {
-    nodes = 0;
-    nodeLimit = LAST_NODES;
-    stopFlag = false;
-    runFirstSearch(start, 30);
-  }
-  return best;
-}
-
 // Solves one cube on the best of the three two-phase axes. Every axis gets
 // its first pass, its depth-11 improving tree and its depth-12 improving
 // tree; the axis is chosen by the depth-12 result (ties toward UD, then FB,
@@ -924,12 +909,36 @@ function solveCubeMultiAxis(cube, facelets) {
   }
   cands.sort((x, y) => (x.d12 - y.d12) || (x.ax.order - y.ax.order));
   const chosen = cands[0];
-  best = chosen.sol ? chosen.sol.slice() : null;
-  bestLen = chosen.sol ? chosen.d12 : 0;
-  improveLater2(chosen.ax.start);
+  // R6 V5: run depth-13 on the chosen axis AND on every axis tied with it
+  // at d12 (a tie means the axis choice is a guess — on the practice set
+  // i002 ties on all three axes at 20 and i005 ties on two at 19). Keep the
+  // best result and the axis it came from, so the solution maps back right.
+  let bestAx = chosen.ax;
+  let bestOverallLen = chosen.sol ? chosen.d12 : 99;
+  let bestOverallSol = chosen.sol ? chosen.sol.slice() : null;
+  const d13axes = [chosen, ...cands.filter((c) => c !== chosen && c.d12 === chosen.d12)];
+  for (const c of d13axes) {
+    best = c.sol ? c.sol.slice() : null;
+    bestLen = c.sol ? c.d12 : 0;
+    if (!best || bestLen >= 16) improveStage(c.ax.start, 13, IMPROVE_C_NODES);
+    if (best && bestLen < bestOverallLen) {
+      bestOverallLen = bestLen;
+      bestOverallSol = best.slice();
+      bestAx = c.ax;
+    }
+  }
+  best = bestOverallSol;
+  bestLen = bestOverallLen;
+  if (!best) {
+    nodes = 0;
+    nodeLimit = LAST_NODES;
+    stopFlag = false;
+    runFirstSearch(chosen.ax.start, 30);
+    if (best) bestAx = chosen.ax;
+  }
   if (!best) return null;
-  if (!chosen.ax.bwd) return best;
-  return best.map((m) => chosen.ax.bwd[(m / 3) | 0] * 3 + (m % 3));
+  if (!bestAx.bwd) return best;
+  return best.map((m) => bestAx.bwd[(m / 3) | 0] * 3 + (m % 3));
 }
 
 // ------------------------------------------------------------------ entry point

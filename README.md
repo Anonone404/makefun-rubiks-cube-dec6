@@ -14,12 +14,13 @@ A from-scratch Kociemba two-phase Rubik's Cube solver that beats the house basel
 - IDA* search budgeted strictly by node count: a fast first-solution pass banks a good answer, then an improving pass tries total lengths from a lower bound upward, so the first solution kept is the shortest two-phase solution inside the budget. The house baseline stops at the first solution of its minimal phase-1 depth, which is usually a few moves longer.
 - Deterministic: the search budget is a node count, never wall-clock time. Two runs write byte-identical outputs.
 
-## Results (practice set, kit grade-local)
+## Results (practice set)
 
-- Practice score **701,567** vs house baseline **585,405** (+116,162), 10/10 cubes answered.
-- Per-cube moves vs par (14-16): 19, 20, 19, 19, 19, 19, 20, 18, 19, 18.
-- Runtime ~35.1 s for the whole set (60 s wall). Repo ~48 KB (cap 1 MiB).
-- Fresh drawn set (new seed): 748,454 vs baseline 586,268 (+162,186), so the score is not overfit to one set.
+- Practice score **710,762** vs house baseline **585,405** (+125,357), 10/10 cubes answered. (Improvement round 6, 2026-12-06: was 701,567 at submit.)
+- Per-cube moves vs par (14-16): 19, 18, 19, 19, 19, 19, 20, 18, 19, 18.
+- Runtime ~34 s of CPU for the whole set (60 s wall on the grading server's dedicated CPU). The search is budgeted by node count, never wall clock, so a slower machine yields the same answers.
+- Repo well under the 1 MiB cap (main.ts 38,037 bytes).
+- Three more fresh drawn sets (new seeds, never tuned on): +5,694, no change, no change vs their baselines — the round-6 gain is real but small and set-dependent, and it never loses.
 
 ## Run
 
